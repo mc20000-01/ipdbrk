@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+
+if command -v uicache >/dev/null 2>&1; then
+    uicache -p /Applications/PadStation.app >/dev/null 2>&1 || uicache >/dev/null 2>&1 || true
+fi
+
+killall -9 SpringBoard >/dev/null 2>&1 || true
+exit 0

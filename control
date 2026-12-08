@@ -1,0 +1,9 @@
+Package: com.padstation.app
+Name: PadStation
+Version: 1.0
+Architecture: iphoneos-arm
+Description: Native PadStation launcher for iPad 4 / iOS 10. Wraps the PadStation web UI in a fullscreen app.
+Maintainer: mc20000-01
+Author: mc20000-01
+Section: Applications
+Depends: firmware (>= 10.0)
