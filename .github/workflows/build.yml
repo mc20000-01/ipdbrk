@@ -8,28 +8,47 @@ on:
 permissions:
   contents: write
 
+env:
+  THEOS: ${{ github.workspace }}/.theos
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Cache Theos, toolchain and SDK
+        id: theos-cache
+        uses: actions/cache@v4
+        with:
+          path: .theos
+          key: theos-${{ runner.os }}-linux-armv7-v1
+
       - name: Install system dependencies
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential fakeroot rsync curl perl git dpkg file xxd xz-utils \
+            build-essential fakeroot rsync curl perl git dpkg dpkg-dev file xxd xz-utils \
             libtinfo6 zlib1g libssl-dev
 
       - name: Setup Theos
+        if: steps.theos-cache.outputs.cache-hit != 'true'
         run: |
-          echo "THEOS=$GITHUB_WORKSPACE/.theos" >> "$GITHUB_ENV"
-          git clone --depth=1 https://github.com/theos/theos "$GITHUB_WORKSPACE/.theos"
-          git -C "$GITHUB_WORKSPACE/.theos" submodule update --init --recursive
+          set -euo pipefail
+          git clone --depth=1 https://github.com/theos/theos "$THEOS"
+          git -C "$THEOS" submodule update --init --recursive
 
       - name: Install iOS toolchain (clang/ld64/ldid)
+        if: steps.theos-cache.outputs.cache-hit != 'true'
         run: |
+          set -euo pipefail
           mkdir -p "$THEOS/toolchain"
           curl -4 -fL --retry 3 -o /tmp/iostc.tar.xz \
             https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz
@@ -38,7 +57,9 @@ jobs:
           "$THEOS/toolchain/linux/iphone/bin/ldid" -h || true
 
       - name: Fetch iPhoneOS10.3 SDK
+        if: steps.theos-cache.outputs.cache-hit != 'true'
         run: |
+          set -euo pipefail
           git clone --filter=blob:none --no-checkout --depth=1 https://github.com/theos/sdks /tmp/sdks
           git -C /tmp/sdks sparse-checkout init --cone
           git -C /tmp/sdks sparse-checkout set iPhoneOS10.3.sdk
@@ -48,20 +69,75 @@ jobs:
           ls "$THEOS/sdks"
 
       - name: Build package
+        id: package
         run: |
+          set -euo pipefail
           make package FINALPACKAGE=1 DEBUG=0
           ls -l packages
+          DEB="$(ls -t packages/*.deb | head -1)"
+          test -f "$DEB"
+          echo "deb=$DEB" >> "$GITHUB_OUTPUT"
+
+      - name: Validate package
+        run: |
+          set -euo pipefail
+          DEB="${{ steps.package.outputs.deb }}"
+          test -f "$DEB"
+
+          EXPECTED="$(awk -F': ' '/^Version:/{print $2; exit}' control)"
+          CTRL="$(ar t "$DEB" | grep -E '^control\.tar' | head -1)"
+          test -n "$CTRL"
+          case "$CTRL" in
+            *.xz) CTRLFLAGS=--xz ;;
+            *.lzma) CTRLFLAGS=--lzma ;;
+            *.gz) CTRLFLAGS=-z ;;
+            *) CTRLFLAGS= ;;
+          esac
+          CONTROL_TEXT="$(ar p "$DEB" "$CTRL" | tar $CTRLFLAGS -xO ./control)"
+          ACTUAL="$(printf '%s\n' "$CONTROL_TEXT" | awk -F': ' '/^Version:/{print $2; exit}')"
+          ARCH="$(printf '%s\n' "$CONTROL_TEXT" | awk -F': ' '/^Architecture:/{print $2; exit}')"
+          test -n "$EXPECTED"
+          test "$ACTUAL" = "$EXPECTED"
+          test "$ARCH" = "iphoneos-arm"
+
+          rm -rf /tmp/pkgcheck
+          mkdir -p /tmp/pkgcheck
+          DATA="$(ar t "$DEB" | grep -E '^data\.tar' | head -1)"
+          test -n "$DATA"
+          case "$DATA" in
+            *.lzma) TARFLAGS=--lzma ;;
+            *.xz) TARFLAGS=--xz ;;
+            *.gz) TARFLAGS=-z ;;
+            *) TARFLAGS= ;;
+          esac
+          ar p "$DEB" "$DATA" | tar $TARFLAGS -xf - -C /tmp/pkgcheck
+          BIN=/tmp/pkgcheck/Applications/PadStation.app/PadStation
+          test -x "$BIN"
+          file "$BIN" | grep -Eq 'Mach-O.*armv7'
+          EXPECTED="$EXPECTED" python3 - <<'PY'
+          import os, plistlib
+          path = "/tmp/pkgcheck/Applications/PadStation.app/Info.plist"
+          with open(path, "rb") as handle:
+              info = plistlib.load(handle)
+          assert info["CFBundleShortVersionString"] == os.environ["EXPECTED"], info
+          PY
+
+          echo "validated $DEB (version $ACTUAL)"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: padstation-deb
-          path: packages/*.deb
+          path: ${{ steps.package.outputs.deb }}
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Create release
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: PadStation build ${{ github.run_number }}
           body: "Automated PadStation (iPad 4 / iOS 10.3, armv7) build."
-          files: packages/*.deb
+          files: ${{ steps.package.outputs.deb }}
+          fail_on_unmatched_files: true

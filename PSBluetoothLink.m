@@ -1,0 +1,388 @@
+#import "PSBluetoothLink.h"
+#import <CoreBluetooth/CoreBluetooth.h>
+#import <UIKit/UIKit.h>
+#import <math.h>
+
+#define PSBTLog(fmt, ...) NSLog(@"[btlink] " fmt, ##__VA_ARGS__)
+
+NSString *const PSBluetoothLinkDidChangeNotification = @"PSBluetoothLinkDidChangeNotification";
+
+static NSString *const PSServiceUUID = @"6F1D0001-6A9C-4A0E-9D1A-6C0B4D2E8F01";
+static NSString *const PSControlUUID = @"6F1D0002-6A9C-4A0E-9D1A-6C0B4D2E8F01";
+static NSString *const PSPointerUUID = @"6F1D0003-6A9C-4A0E-9D1A-6C0B4D2E8F01";
+static NSString *const PSBluetoothDrawKey = @"PadStationBluetoothDraw";
+static NSString *const PSBluetoothTargetKey = @"PadStationBluetoothTargetName";
+static NSString *const PSDefaultTargetName = @"PadStation";
+
+// One event is 8 bytes: type, tool, pressure, flags, x (u16 LE), y (u16 LE).
+static const NSUInteger PSEventSize = 8;
+static const NSUInteger PSMaxWrite = 180;
+
+@interface PSBluetoothLink () <CBCentralManagerDelegate, CBPeripheralDelegate>
+
+@property (nonatomic, strong) CBCentralManager *central;
+@property (nonatomic, strong) CBPeripheral *peripheral;
+@property (nonatomic, strong) CBCharacteristic *control;
+@property (nonatomic, strong) CBCharacteristic *pointer;
+@property (nonatomic, readwrite) BOOL poweredOn;
+@property (nonatomic, readwrite) BOOL scanning;
+@property (nonatomic, readwrite) BOOL connected;
+@property (nonatomic, copy, readwrite) NSString *deviceName;
+@property (nonatomic, copy, readwrite) NSString *asyncState;
+@property (nonatomic, copy, readwrite) NSString *lastMessage;
+@property (nonatomic) BOOL wantedScan;
+@property (nonatomic, strong) NSDate *connectedAt;
+
+@end
+
+@implementation PSBluetoothLink
+
++ (instancetype)shared {
+    static PSBluetoothLink *link = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        link = [[PSBluetoothLink alloc] init];
+    });
+    return link;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _deviceName = @"";
+        _asyncState = @"Bluetooth has not been used yet";
+        _sendDrawOverBluetooth = [[NSUserDefaults standardUserDefaults] boolForKey:PSBluetoothDrawKey];
+        NSString *savedTarget = [[NSUserDefaults standardUserDefaults] stringForKey:PSBluetoothTargetKey];
+        _targetName = savedTarget.length ? [savedTarget copy] : PSDefaultTargetName;
+        // Backgrounding the app suspends CoreBluetooth and iOS drops the link;
+        // reconnect on return when Bluetooth is the chosen draw transport.
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(appBecameActive)
+                                                     name:UIApplicationDidBecomeActiveNotification
+                                                   object:nil];
+    }
+    return self;
+}
+
+- (CBCentralManager *)central {
+    if (!_central) {
+        _central = [[CBCentralManager alloc] initWithDelegate:self queue:dispatch_get_main_queue()];
+    }
+    return _central;
+}
+
+- (BOOL)supported {
+    [self central];
+    return self.central.state != CBManagerStateUnsupported;
+}
+
+- (BOOL)needsPermission {
+    [self central];
+    return self.central.state == CBManagerStateUnauthorized;
+}
+
+- (NSString *)stateText {
+    if (self.connected) {
+        return self.deviceName.length ? [NSString stringWithFormat:@"Connected to %@", self.deviceName]
+                                      : @"Connected";
+    }
+    if (self.scanning) {
+        return @"Looking for the laptop…";
+    }
+    switch (self.central.state) {
+        case CBManagerStatePoweredOn: return @"Ready (not connected)";
+        case CBManagerStatePoweredOff: return @"Bluetooth is off";
+        case CBManagerStateUnauthorized: return @"Bluetooth permission denied";
+        case CBManagerStateUnsupported: return @"This device has no Bluetooth LE";
+        case CBManagerStateResetting: return @"Bluetooth is resetting";
+        default: return @"Waiting for Bluetooth…";
+    }
+}
+
+- (void)setSendDrawOverBluetooth:(BOOL)value {
+    _sendDrawOverBluetooth = value;
+    [[NSUserDefaults standardUserDefaults] setBool:value forKey:PSBluetoothDrawKey];
+    [self announce];
+}
+
+- (void)setTargetName:(NSString *)value {
+    NSString *name = [(value ?: @"") stringByTrimmingCharactersInSet:
+                       [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([name isEqualToString:_targetName]) {
+        return;  // Editing that did not change the name must not restart the scan.
+    }
+    _targetName = [name copy];
+    [[NSUserDefaults standardUserDefaults] setObject:name forKey:PSBluetoothTargetKey];
+    PSBTLog(@"target name now '%@'", name);
+    // A new name only takes effect on the next discovery attempt.
+    if (!self.connected) {
+        BOOL resume = self.wantedScan;
+        [self disconnect];
+        if (resume) {
+            [self startScan];
+        }
+    }
+    [self announce];
+}
+
+- (BOOL)linkStableFor:(NSTimeInterval)seconds {
+    if (!self.connected || !self.connectedAt) {
+        return NO;
+    }
+    return -[self.connectedAt timeIntervalSinceNow] >= seconds;
+}
+
+- (void)appBecameActive {
+    PSBTLog(@"active: drawOverBT=%d connected=%d scanning=%d supportsBT=%d",
+            self.sendDrawOverBluetooth, self.connected, self.scanning, self.supported);
+    if (self.sendDrawOverBluetooth && !self.connected && !self.scanning) {
+        [self startScan];
+    }
+}
+
+- (void)announce {
+    [[NSNotificationCenter defaultCenter] postNotificationName:PSBluetoothLinkDidChangeNotification
+                                                        object:self];
+}
+
+- (void)startScan {
+    self.wantedScan = YES;
+    if (self.central.state != CBManagerStatePoweredOn) {
+        PSBTLog(@"scan deferred, central state %ld", (long)self.central.state);
+        self.asyncState = @"Turn Bluetooth on to connect";
+        [self announce];
+        return;
+    }
+    if (self.scanning) {
+        return;
+    }
+    self.scanning = YES;
+    [self central];
+    PSBTLog(@"scanning for %@", PSServiceUUID);
+    [self.central scanForPeripheralsWithServices:@[ [CBUUID UUIDWithString:PSServiceUUID] ]
+                                         options:@{ CBCentralManagerScanOptionAllowDuplicatesKey: @NO }];
+    [self announce];
+}
+
+- (void)stopScan {
+    self.wantedScan = NO;
+    if (self.scanning) {
+        [self.central stopScan];
+    }
+    self.scanning = NO;
+    [self announce];
+}
+
+- (void)disconnect {
+    [self stopScan];
+    if (self.peripheral) {
+        [self.central cancelPeripheralConnection:self.peripheral];
+    }
+    self.connected = NO;
+    self.connectedAt = nil;
+    self.control = nil;
+    self.pointer = nil;
+    self.asyncState = @"Disconnected";
+    [self announce];
+}
+
+#pragma mark - CBCentralManagerDelegate
+
+- (void)centralManagerDidUpdateState:(CBCentralManager *)central {
+    PSBTLog(@"central state %ld", (long)central.state);
+    self.poweredOn = (central.state == CBManagerStatePoweredOn);
+    if (!self.poweredOn) {
+        self.connected = NO;
+        self.scanning = NO;
+        self.control = nil;
+        self.pointer = nil;
+    } else if (self.wantedScan && !self.scanning && !self.connected) {
+        [self startScan];
+    }
+    [self announce];
+}
+
+- (void)centralManager:(CBCentralManager *)central
+ didDiscoverPeripheral:(CBPeripheral *)peripheral
+     advertisementData:(NSDictionary<NSString *, id> *)advertisementData
+                  RSSI:(NSNumber *)RSSI {
+    if (self.connected || self.peripheral) {
+        return;
+    }
+    NSString *name = peripheral.name ?: advertisementData[CBAdvertisementDataLocalNameKey];
+    PSBTLog(@"found %@ rssi=%@ name=%@ uuids=%@", peripheral.identifier, RSSI, name,
+            advertisementData[CBAdvertisementDataServiceUUIDsKey]);
+    // The scan is already filtered to our service UUID. The advertised name is
+    // usually the laptop's hostname, so an explicit target name (or a blank one)
+    // decides which PadStation peripheral to take.
+    NSString *target = self.targetName;
+    if (target.length) {
+        BOOL matches = name.length && [name rangeOfString:target options:NSCaseInsensitiveSearch].location != NSNotFound;
+        if (!matches) {
+            PSBTLog(@"ignoring %@: advertised name '%@' does not match '%@'", peripheral.identifier, name, target);
+            return;
+        }
+    }
+    self.peripheral = peripheral;
+    self.deviceName = name.length ? name : (target.length ? target : PSDefaultTargetName);
+    [central stopScan];
+    self.scanning = NO;
+    [central connectPeripheral:peripheral options:nil];
+    [self announce];
+}
+
+- (void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)peripheral {
+    PSBTLog(@"connected to %@", peripheral.name ?: peripheral.identifier.UUIDString);
+    self.connected = YES;
+    self.connectedAt = [NSDate date];
+    self.scanning = NO;
+    self.asyncState = @"Connected, discovering services…";
+    peripheral.delegate = self;
+    [peripheral discoverServices:@[ [CBUUID UUIDWithString:PSServiceUUID] ]];
+    [self announce];
+}
+
+- (void)centralManager:(CBCentralManager *)central
+didFailToConnectPeripheral:(CBPeripheral *)peripheral
+                 error:(NSError *)error {
+    PSBTLog(@"connect failed: %@", error.localizedDescription ?: @"no error");
+    self.peripheral = nil;
+    self.connected = NO;
+    self.connectedAt = nil;
+    self.asyncState = error.localizedDescription ?: @"Could not connect";
+    [self announce];
+}
+
+- (void)centralManager:(CBCentralManager *)central
+didDisconnectPeripheral:(CBPeripheral *)peripheral
+                 error:(NSError *)error {
+    PSBTLog(@"disconnected: %@", error.localizedDescription ?: @"clean");
+    self.peripheral = nil;
+    self.connected = NO;
+    self.connectedAt = nil;
+    self.control = nil;
+    self.pointer = nil;
+    self.asyncState = error.localizedDescription ?: @"Disconnected";
+    [self announce];
+    if (self.wantedScan) {
+        [self startScan];
+    }
+}
+
+#pragma mark - CBPeripheralDelegate
+
+- (void)peripheral:(CBPeripheral *)peripheral didDiscoverServices:(NSError *)error {
+    if (error) {
+        self.asyncState = error.localizedDescription;
+        [self announce];
+        return;
+    }
+    for (CBService *service in peripheral.services) {
+        if ([service.UUID isEqual:[CBUUID UUIDWithString:PSServiceUUID]]) {
+            [peripheral discoverCharacteristics:@[ [CBUUID UUIDWithString:PSControlUUID],
+                                                   [CBUUID UUIDWithString:PSPointerUUID] ]
+                                     forService:service];
+        }
+    }
+}
+
+- (void)peripheral:(CBPeripheral *)peripheral
+didDiscoverCharacteristicsForService:(CBService *)service
+             error:(NSError *)error {
+    if (error) {
+        self.asyncState = error.localizedDescription;
+        [self announce];
+        return;
+    }
+    for (CBCharacteristic *characteristic in service.characteristics) {
+        if ([characteristic.UUID isEqual:[CBUUID UUIDWithString:PSControlUUID]]) {
+            self.control = characteristic;
+            [peripheral setNotifyValue:YES forCharacteristic:characteristic];
+            [peripheral readValueForCharacteristic:characteristic];
+        } else if ([characteristic.UUID isEqual:[CBUUID UUIDWithString:PSPointerUUID]]) {
+            self.pointer = characteristic;
+        }
+    }
+    if (self.control && self.pointer) {
+        self.asyncState = @"Ready";
+        [self sendCommand:@{ @"cmd": @"ping" }];
+    } else {
+        self.asyncState = @"PadStation service is incomplete";
+    }
+    [self announce];
+}
+
+- (void)peripheral:(CBPeripheral *)peripheral
+didUpdateValueForCharacteristic:(CBCharacteristic *)characteristic
+             error:(NSError *)error {
+    if (error || !characteristic.value) {
+        return;
+    }
+    id json = [NSJSONSerialization JSONObjectWithData:characteristic.value options:0 error:NULL];
+    if ([json isKindOfClass:[NSDictionary class]]) {
+        self.lastMessage = [[NSString alloc] initWithData:characteristic.value encoding:NSUTF8StringEncoding];
+        self.asyncState = @"Replied";
+        [self announce];
+    }
+}
+
+#pragma mark - Sending
+
+- (NSUInteger)sendEvents:(NSArray<NSDictionary *> *)events {
+    if (!self.connected || !self.pointer || events.count == 0) {
+        return 0;
+    }
+    NSUInteger sent = 0;
+    NSUInteger capacity = PSMaxWrite / PSEventSize;
+    for (NSUInteger start = 0; start < events.count; start += capacity) {
+        NSUInteger count = MIN(capacity, events.count - start);
+        NSMutableData *payload = [NSMutableData dataWithCapacity:1 + count * PSEventSize];
+        uint8_t header = (uint8_t)count;
+        [payload appendBytes:&header length:1];
+        for (NSUInteger i = 0; i < count; i++) {
+            NSDictionary *event = events[start + i];
+            uint8_t type = 1;
+            NSString *kind = event[@"type"];
+            if ([kind isEqualToString:@"down"]) type = 0;
+            else if ([kind isEqualToString:@"up"]) type = 2;
+            else if ([kind isEqualToString:@"tap"]) type = 3;
+            uint8_t tool = 0;
+            NSString *toolName = event[@"tool"];
+            if ([toolName isEqualToString:@"pen"]) tool = 1;
+            else if ([toolName isEqualToString:@"eraser"]) tool = 2;
+            double pressure = [event[@"pressure"] doubleValue];
+            uint8_t pressureByte = (uint8_t)lrint(MAX(0.0, MIN(1.0, pressure)) * 255.0);
+            double x = MAX(0.0, MIN(1.0, [event[@"x"] doubleValue]));
+            double y = MAX(0.0, MIN(1.0, [event[@"y"] doubleValue]));
+            uint16_t rawX = (uint16_t)lrint(x * 32767.0);
+            uint16_t rawY = (uint16_t)lrint(y * 32767.0);
+            uint8_t record[8] = { type, tool, pressureByte, 0,
+                                  (uint8_t)(rawX & 0xFF), (uint8_t)(rawX >> 8),
+                                  (uint8_t)(rawY & 0xFF), (uint8_t)(rawY >> 8) };
+            [payload appendBytes:record length:PSEventSize];
+        }
+        CBCharacteristicWriteType writeType =
+            (self.pointer.properties & CBCharacteristicPropertyWriteWithoutResponse)
+                ? CBCharacteristicWriteWithoutResponse : CBCharacteristicWriteWithResponse;
+        [self.peripheral writeValue:payload forCharacteristic:self.pointer type:writeType];
+        sent += count;
+    }
+    return sent;
+}
+
+- (void)sendCommand:(NSDictionary *)command {
+    if (!self.connected || !self.control) {
+        self.asyncState = @"Not connected";
+        [self announce];
+        return;
+    }
+    NSData *payload = [NSJSONSerialization dataWithJSONObject:command ?: @{} options:0 error:NULL];
+    if (!payload.length) {
+        return;
+    }
+    CBCharacteristicWriteType type =
+        (self.control.properties & CBCharacteristicPropertyWriteWithoutResponse)
+            ? CBCharacteristicWriteWithoutResponse : CBCharacteristicWriteWithResponse;
+    [self.peripheral writeValue:payload forCharacteristic:self.control type:type];
+}
+
+@end
