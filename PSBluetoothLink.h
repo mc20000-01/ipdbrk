@@ -38,9 +38,16 @@ extern NSString *const PSBluetoothLinkDidChangeNotification;
 // links (a controller that drops connections) must not swallow strokes.
 - (BOOL)linkStableFor:(NSTimeInterval)seconds;
 
+// Laptops the current scan has seen, strongest signal first. Each entry has
+// "id" (peripheral identifier), "name" and "rssi" keys.
+@property (nonatomic, readonly, copy) NSArray<NSDictionary *> *found;
+
 - (void)startScan;
 - (void)stopScan;
 - (void)disconnect;
+
+// Connect to one laptop from the scan list.
+- (void)connectToIdentifier:(NSString *)identifier;
 
 // Returns the number of events handed to CoreBluetooth (0 when not connected).
 - (NSUInteger)sendEvents:(NSArray<NSDictionary *> *)events;

@@ -108,14 +108,15 @@
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 4;
+    return 5;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case 0: return 3;
         case 1: return 1;
-        case 2: return 2;
+        case 2: return MAX(1, (NSInteger)[PSBluetoothLink shared].found.count);
+        case 3: return 2;
         default: return 1;
     }
 }
@@ -124,7 +125,8 @@
     switch (section) {
         case 0: return @"Link";
         case 1: return @"Laptop";
-        case 2: return @"Setup";
+        case 2: return @"Found";
+        case 3: return @"Setup";
         default: return @"Draw";
     }
 }
@@ -133,9 +135,13 @@
     if (section == 1) {
         return @"The name the laptop advertises (usually its hostname, e.g. archlinux). "
                @"Leave it as PadStation to connect to the first PadStation laptop in range, "
-               @"or enter a name to pick one when several are nearby.";
+               @"or enter a name to pick one when several are nearby. A matching laptop "
+               @"connects automatically; tap any name above to connect to it instead.";
     }
-    if (section == 3) {
+    if (section == 2) {
+        return @"Keep scanning until a laptop matches; every PadStation in range is listed here.";
+    }
+    if (section == 4) {
         return @"Bluetooth LE is the fallback link: it carries control commands and coarse strokes, "
                @"but Wi-Fi or USB is faster for drawing. The laptop must run the PadStation Bluetooth "
                @"service (padctl bt on) and Bluetooth must be on.";
@@ -183,6 +189,23 @@
         return cell;
     }
     if (indexPath.section == 2) {
+        UITableViewCell *cell = [self cellWithStyle:UITableViewCellStyleSubtitle];
+        if (link.found.count == 0) {
+            cell.textLabel.text = link.isScanning ? @"Scanning…" : @"No laptops found yet";
+            cell.detailTextLabel.text = link.isScanning
+                ? @"Names appear here as they advertise" : @"Tap Scan to look again";
+            return cell;
+        }
+        NSDictionary *entry = link.found[indexPath.row];
+        cell.textLabel.text = entry[@"name"];
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ dBm", entry[@"rssi"]];
+        BOOL current = link.isConnected && [entry[@"name"] isEqualToString:link.deviceName];
+        cell.detailTextLabel.textColor = current ? PSColorTint() : PSColorDim();
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.accessoryType = current ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 3) {
         UITableViewCell *cell = [self cellWithStyle:UITableViewCellStyleDefault];
         cell.textLabel.textColor = PSColorTint();
         if (indexPath.row == 0) {
@@ -209,7 +232,14 @@
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     PSBluetoothLink *link = [PSBluetoothLink shared];
-    if (indexPath.section != 2) {
+    if (indexPath.section == 2) {
+        NSArray<NSDictionary *> *found = link.found;
+        if (indexPath.row < (NSInteger)found.count) {
+            [link connectToIdentifier:found[indexPath.row][@"id"]];
+        }
+        return;
+    }
+    if (indexPath.section != 3) {
         return;
     }
     if (indexPath.row == 0) {

@@ -30,8 +30,13 @@ static const NSUInteger PSMaxWrite = 180;
 @property (nonatomic, copy, readwrite) NSString *deviceName;
 @property (nonatomic, copy, readwrite) NSString *asyncState;
 @property (nonatomic, copy, readwrite) NSString *lastMessage;
+@property (nonatomic, copy, readwrite) NSArray<NSDictionary *> *found;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, CBPeripheral *> *seenPeripherals;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *seenEntries;
 @property (nonatomic) BOOL wantedScan;
 @property (nonatomic, strong) NSDate *connectedAt;
+// Bumped whenever a retry loop must stop (connected, scan stopped, name changed).
+@property (nonatomic) NSUInteger rescanGeneration;
 
 @end
 
@@ -49,6 +54,9 @@ static const NSUInteger PSMaxWrite = 180;
 - (instancetype)init {
     if ((self = [super init])) {
         _deviceName = @"";
+        _found = @[];
+        _seenPeripherals = [NSMutableDictionary dictionary];
+        _seenEntries = [NSMutableDictionary dictionary];
         _asyncState = @"Bluetooth has not been used yet";
         _sendDrawOverBluetooth = [[NSUserDefaults standardUserDefaults] boolForKey:PSBluetoothDrawKey];
         NSString *savedTarget = [[NSUserDefaults standardUserDefaults] stringForKey:PSBluetoothTargetKey];
@@ -132,6 +140,10 @@ static const NSUInteger PSMaxWrite = 180;
 }
 
 - (void)appBecameActive {
+    // Creating the central is what makes iOS ask for Bluetooth access, so do it
+    // on launch instead of waiting for the Bluetooth screen (Settings > Privacy
+    // > Bluetooth then lists PadStation).
+    [self central];
     PSBTLog(@"active: drawOverBT=%d connected=%d scanning=%d supportsBT=%d",
             self.sendDrawOverBluetooth, self.connected, self.scanning, self.supported);
     if (self.sendDrawOverBluetooth && !self.connected && !self.scanning) {
@@ -156,6 +168,8 @@ static const NSUInteger PSMaxWrite = 180;
         return;
     }
     self.scanning = YES;
+    self.asyncState = @"Scanning for laptops…";
+    [self beginRetryLoop];
     [self central];
     PSBTLog(@"scanning for %@", PSServiceUUID);
     [self.central scanForPeripheralsWithServices:@[ [CBUUID UUIDWithString:PSServiceUUID] ]
@@ -165,11 +179,38 @@ static const NSUInteger PSMaxWrite = 180;
 
 - (void)stopScan {
     self.wantedScan = NO;
+    self.rescanGeneration += 1;
     if (self.scanning) {
         [self.central stopScan];
     }
     self.scanning = NO;
     [self announce];
+}
+
+// CoreBluetooth keeps a foreground scan running, but a failed connect (iPad out
+// of range) or a stopped scan would otherwise never be retried. Re-arm every few
+// seconds until the link is back, and stop as soon as it is.
+- (void)beginRetryLoop {
+    self.rescanGeneration += 1;
+    [self retryScanWithGeneration:self.rescanGeneration];
+}
+
+- (void)retryScanWithGeneration:(NSUInteger)generation {
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        PSBluetoothLink *link = weakSelf;
+        if (!link || link.rescanGeneration != generation) {
+            return;
+        }
+        if (!link.wantedScan || link.connected) {
+            return;
+        }
+        if (!link.scanning) {
+            [link startScan];
+        }
+        [link retryScanWithGeneration:generation];
+    });
 }
 
 - (void)disconnect {
@@ -205,33 +246,70 @@ static const NSUInteger PSMaxWrite = 180;
  didDiscoverPeripheral:(CBPeripheral *)peripheral
      advertisementData:(NSDictionary<NSString *, id> *)advertisementData
                   RSSI:(NSNumber *)RSSI {
-    if (self.connected || self.peripheral) {
-        return;
-    }
     NSString *name = peripheral.name ?: advertisementData[CBAdvertisementDataLocalNameKey];
     PSBTLog(@"found %@ rssi=%@ name=%@ uuids=%@", peripheral.identifier, RSSI, name,
             advertisementData[CBAdvertisementDataServiceUUIDsKey]);
+    // Keep every laptop in a list so the Bluetooth screen can show the names as
+    // they show up (a scan is not just one device any more).
+    NSString *key = peripheral.identifier.UUIDString;
+    NSString *display = name.length ? name : @"(no name)";
+    self.seenPeripherals[key] = peripheral;
+    self.seenEntries[key] = @{ @"id": key, @"name": display,
+                               @"rssi": RSSI ?: @(-127) };
+    [self publishFound];
+    if (self.connected || self.peripheral) {
+        return;
+    }
     // The scan is already filtered to our service UUID. The advertised name is
     // usually the laptop's hostname, so an explicit target name (or a blank one)
-    // decides which PadStation peripheral to take.
+    // decides which PadStation peripheral to take. A match connects straight
+    // away, so two devices scanning find each other without a tap.
     NSString *target = self.targetName;
-    if (target.length) {
-        BOOL matches = name.length && [name rangeOfString:target options:NSCaseInsensitiveSearch].location != NSNotFound;
-        if (!matches) {
-            PSBTLog(@"ignoring %@: advertised name '%@' does not match '%@'", peripheral.identifier, name, target);
-            return;
-        }
+    BOOL matches = target.length
+        ? (name.length && [name rangeOfString:target options:NSCaseInsensitiveSearch].location != NSNotFound)
+        : YES;
+    if (!matches) {
+        PSBTLog(@"waiting: '%@' does not match '%@'", name, target);
+        return;
     }
-    self.peripheral = peripheral;
-    self.deviceName = name.length ? name : (target.length ? target : PSDefaultTargetName);
+    // Stop the scan but keep wantedScan set, so a later drop scans again.
     [central stopScan];
     self.scanning = NO;
+    self.peripheral = peripheral;
+    self.deviceName = name.length ? name : (target.length ? target : PSDefaultTargetName);
     [central connectPeripheral:peripheral options:nil];
+    [self announce];
+}
+
+- (void)publishFound {
+    NSArray *sorted = [self.seenEntries.allValues
+        sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            return [b[@"rssi"] compare:a[@"rssi"]];
+        }];
+    self.found = sorted;
+    [self announce];
+}
+
+- (void)connectToIdentifier:(NSString *)identifier {
+    CBPeripheral *peripheral = self.seenPeripherals[identifier ?: @""];
+    if (!peripheral) {
+        PSBTLog(@"no peripheral for %@", identifier);
+        return;
+    }
+    NSDictionary *entry = self.seenEntries[identifier] ?: @{};
+    // Keep wantedScan: a manual connect should still rescan after a drop.
+    [self.central stopScan];
+    self.scanning = NO;
+    self.peripheral = peripheral;
+    self.deviceName = entry[@"name"] ?: PSDefaultTargetName;
+    self.asyncState = [NSString stringWithFormat:@"Connecting to %@…", self.deviceName];
+    [self.central connectPeripheral:peripheral options:nil];
     [self announce];
 }
 
 - (void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)peripheral {
     PSBTLog(@"connected to %@", peripheral.name ?: peripheral.identifier.UUIDString);
+    self.rescanGeneration += 1;
     self.connected = YES;
     self.connectedAt = [NSDate date];
     self.scanning = NO;
@@ -250,6 +328,11 @@ didFailToConnectPeripheral:(CBPeripheral *)peripheral
     self.connectedAt = nil;
     self.asyncState = error.localizedDescription ?: @"Could not connect";
     [self announce];
+    // The scan was stopped before connecting, so a failed attempt (iPad asleep
+    // or out of range) has to start a fresh one.
+    if (self.wantedScan) {
+        [self startScan];
+    }
 }
 
 - (void)centralManager:(CBCentralManager *)central
