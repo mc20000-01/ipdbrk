@@ -311,6 +311,9 @@ static const NSUInteger PSMaxWrite = 180;
     }
     NSDictionary *entry = self.seenEntries[identifier] ?: @{};
     NSString *name = entry[@"name"];
+    // Tapping a laptop is a request to stay connected: re-arm the retry loop even
+    // when the user had pressed Disconnect before.
+    self.wantedScan = YES;
     [self startConnectingTo:peripheral name:name.length ? name : PSDefaultTargetName];
 }
 
