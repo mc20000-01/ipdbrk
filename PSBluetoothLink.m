@@ -169,6 +169,12 @@ static const NSUInteger PSMaxWrite = 180;
     if (self.scanning) {
         return;
     }
+    // Restarting the scan while a connection attempt is in flight makes iOS
+    // abort that attempt ("disconnected: clean" right after connecting), so
+    // leave the pending connect alone until it succeeds, fails or times out.
+    if (self.connected || self.peripheral) {
+        return;
+    }
     self.scanning = YES;
     self.asyncState = @"Scanning for laptops…";
     [self beginRetryLoop];
@@ -274,13 +280,10 @@ static const NSUInteger PSMaxWrite = 180;
         PSBTLog(@"waiting: '%@' does not match '%@'", name, target);
         return;
     }
-    // Stop the scan but keep wantedScan set, so a later drop scans again.
-    [central stopScan];
-    self.scanning = NO;
-    self.peripheral = peripheral;
-    self.deviceName = name.length ? name : (target.length ? target : PSDefaultTargetName);
-    [central connectPeripheral:peripheral options:nil];
-    [self announce];
+    // A match connects straight away; startConnectingTo keeps wantedScan set so a
+    // later drop scans again.
+    [self startConnectingTo:peripheral
+                       name:name.length ? name : (target.length ? target : PSDefaultTargetName)];
 }
 
 - (void)publishFound {
@@ -299,14 +302,38 @@ static const NSUInteger PSMaxWrite = 180;
         return;
     }
     NSDictionary *entry = self.seenEntries[identifier] ?: @{};
+    NSString *name = entry[@"name"];
+    [self startConnectingTo:peripheral name:name.length ? name : PSDefaultTargetName];
+}
+
+- (void)startConnectingTo:(CBPeripheral *)peripheral name:(NSString *)name {
     // Keep wantedScan: a manual connect should still rescan after a drop.
     [self.central stopScan];
     self.scanning = NO;
     self.peripheral = peripheral;
-    self.deviceName = entry[@"name"] ?: PSDefaultTargetName;
+    if (name.length) {
+        self.deviceName = name;
+    }
+    self.rescanGeneration += 1;  // stop the retry loop rescanning under the connect
     self.asyncState = [NSString stringWithFormat:@"Connecting to %@…", self.deviceName];
     [self.central connectPeripheral:peripheral options:nil];
     [self announce];
+    // A connect to a sleeping iPad can hang forever; give up and look again.
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        PSBluetoothLink *link = weakSelf;
+        if (link && !link.connected && link.peripheral == peripheral) {
+            PSBTLog(@"connect timed out for %@", name);
+            [link.central cancelPeripheralConnection:peripheral];
+            link.peripheral = nil;
+            link.asyncState = @"Connect timed out";
+            if (link.wantedScan) {
+                [link startScan];
+            }
+            [link announce];
+        }
+    });
 }
 
 - (void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)peripheral {
