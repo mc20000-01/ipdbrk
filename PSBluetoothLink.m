@@ -37,6 +37,9 @@ static const NSUInteger PSMaxWrite = 180;
 @property (nonatomic, strong) NSDate *connectedAt;
 // Bumped whenever a retry loop must stop (connected, scan stopped, name changed).
 @property (nonatomic) NSUInteger rescanGeneration;
+// Bumped for every connect attempt so an old timeout can never cancel a newer one
+// (CoreBluetooth reuses the same CBPeripheral object for the same laptop).
+@property (nonatomic) NSUInteger connectAttempt;
 
 @end
 
@@ -223,6 +226,7 @@ static const NSUInteger PSMaxWrite = 180;
 
 - (void)disconnect {
     [self stopScan];
+    self.connectAttempt += 1;
     if (self.peripheral) {
         [self.central cancelPeripheralConnection:self.peripheral];
     }
@@ -244,6 +248,10 @@ static const NSUInteger PSMaxWrite = 180;
         self.scanning = NO;
         self.control = nil;
         self.pointer = nil;
+        // Bluetooth went away: forget the pending connect, or startScan would
+        // refuse to run after it comes back.
+        self.connectAttempt += 1;
+        self.peripheral = nil;
     } else if (self.wantedScan && !self.scanning && !self.connected) {
         [self startScan];
     }
@@ -307,6 +315,14 @@ static const NSUInteger PSMaxWrite = 180;
 }
 
 - (void)startConnectingTo:(CBPeripheral *)peripheral name:(NSString *)name {
+    if (self.connected) {
+        return;
+    }
+    // One pending connect at a time: drop the previous attempt (a different row
+    // may have been tapped while it was still connecting).
+    if (self.peripheral && self.peripheral != peripheral) {
+        [self.central cancelPeripheralConnection:self.peripheral];
+    }
     // Keep wantedScan: a manual connect should still rescan after a drop.
     [self.central stopScan];
     self.scanning = NO;
@@ -319,26 +335,31 @@ static const NSUInteger PSMaxWrite = 180;
     [self.central connectPeripheral:peripheral options:nil];
     [self announce];
     // A connect to a sleeping iPad can hang forever; give up and look again.
+    // Only this attempt's token may cancel, otherwise an old timeout would abort
+    // a fresh connection to the same peripheral.
+    NSUInteger attempt = ++self.connectAttempt;
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         PSBluetoothLink *link = weakSelf;
-        if (link && !link.connected && link.peripheral == peripheral) {
-            PSBTLog(@"connect timed out for %@", name);
-            [link.central cancelPeripheralConnection:peripheral];
-            link.peripheral = nil;
-            link.asyncState = @"Connect timed out";
-            if (link.wantedScan) {
-                [link startScan];
-            }
-            [link announce];
+        if (!link || link.connectAttempt != attempt || link.connected) {
+            return;
         }
+        PSBTLog(@"connect timed out for %@", name);
+        [link.central cancelPeripheralConnection:peripheral];
+        link.peripheral = nil;
+        link.asyncState = @"Connect timed out";
+        if (link.wantedScan) {
+            [link startScan];
+        }
+        [link announce];
     });
 }
 
 - (void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)peripheral {
     PSBTLog(@"connected to %@", peripheral.name ?: peripheral.identifier.UUIDString);
     self.rescanGeneration += 1;
+    self.connectAttempt += 1;
     self.connected = YES;
     self.connectedAt = [NSDate date];
     self.scanning = NO;
@@ -352,6 +373,7 @@ static const NSUInteger PSMaxWrite = 180;
 didFailToConnectPeripheral:(CBPeripheral *)peripheral
                  error:(NSError *)error {
     PSBTLog(@"connect failed: %@", error.localizedDescription ?: @"no error");
+    self.connectAttempt += 1;
     self.peripheral = nil;
     self.connected = NO;
     self.connectedAt = nil;
@@ -368,6 +390,7 @@ didFailToConnectPeripheral:(CBPeripheral *)peripheral
 didDisconnectPeripheral:(CBPeripheral *)peripheral
                  error:(NSError *)error {
     PSBTLog(@"disconnected: %@", error.localizedDescription ?: @"clean");
+    self.connectAttempt += 1;
     self.peripheral = nil;
     self.connected = NO;
     self.connectedAt = nil;

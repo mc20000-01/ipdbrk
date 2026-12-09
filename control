@@ -1,6 +1,6 @@
 Package: com.padstation.app
 Name: PadStation
-Version: 1.24
+Version: 1.25
 Architecture: iphoneos-arm
 Description: Native UIKit PadStation for iPad 4 / iOS 10: Read (Kindle, Libby, Gutenberg, Open Library, Standard Ebooks), an on-device EPUB/TXT/MD/HTML reader with offline caching and a bundled parser self-test, a native pen/touch surface with rotation and a four-corner calibration wizard, and a native mcmusic client with password, pairing-code and Rotur sign-in, playlist editing, Browse, account profiles and an admin console (stats, users, invites, requests, devices, rooms). No WebView shell.
 Maintainer: mc20000-01
