@@ -31,7 +31,7 @@
     // say which one this iPad should pair with.
     self.nameField = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 210, 32)];
     self.nameField.text = [PSBluetoothLink shared].targetName;
-    self.nameField.placeholder = @"PadStation";
+    self.nameField.placeholder = @"any laptop";
     self.nameField.textAlignment = NSTextAlignmentRight;
     self.nameField.textColor = PSColorText();
     self.nameField.tintColor = PSColorTint();
@@ -134,9 +134,9 @@
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 1) {
         return @"The name the laptop advertises (usually its hostname, e.g. archlinux). "
-               @"Leave it as PadStation to connect to the first PadStation laptop in range, "
-               @"or enter a name to pick one when several are nearby. A matching laptop "
-               @"connects automatically; tap any name above to connect to it instead.";
+               @"Leave it empty to connect to the first PadStation laptop in range, or enter "
+               @"a name to pick one when several are nearby. A matching laptop connects "
+               @"automatically; tap any name above to connect to it instead.";
     }
     if (section == 2) {
         return @"Keep scanning until a laptop matches; every PadStation in range is listed here.";

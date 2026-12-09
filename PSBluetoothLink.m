@@ -59,8 +59,10 @@ static const NSUInteger PSMaxWrite = 180;
         _seenEntries = [NSMutableDictionary dictionary];
         _asyncState = @"Bluetooth has not been used yet";
         _sendDrawOverBluetooth = [[NSUserDefaults standardUserDefaults] boolForKey:PSBluetoothDrawKey];
+        // Empty means "any PadStation": the advertised name is the laptop's
+        // hostname, so a literal default would never match a fresh install.
         NSString *savedTarget = [[NSUserDefaults standardUserDefaults] stringForKey:PSBluetoothTargetKey];
-        _targetName = savedTarget.length ? [savedTarget copy] : PSDefaultTargetName;
+        _targetName = savedTarget.length ? [savedTarget copy] : @"";
         // Backgrounding the app suspends CoreBluetooth and iOS drops the link;
         // reconnect on return when Bluetooth is the chosen draw transport.
         [[NSNotificationCenter defaultCenter] addObserver:self

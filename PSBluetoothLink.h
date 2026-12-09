@@ -28,10 +28,10 @@ extern NSString *const PSBluetoothLinkDidChangeNotification;
 // and the link is connected.
 @property (nonatomic) BOOL sendDrawOverBluetooth;
 
-// Name the laptop advertises over BLE (default "PadStation"). When it is set,
+// Name the laptop advertises over BLE (usually its hostname). When it is set,
 // only peripherals advertising a matching name are connected, so several
-// PadStation laptops nearby do not steal each other's link. An empty value
-// accepts the first peripheral that exposes the PadStation service.
+// PadStation laptops nearby do not steal each other's link. Empty (the
+// default) accepts the first peripheral that exposes the PadStation service.
 @property (nonatomic, copy) NSString *targetName;
 
 // YES only when the link has stayed up for at least `seconds`. Short-lived
