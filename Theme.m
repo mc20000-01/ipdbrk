@@ -2,6 +2,21 @@
 
 NSString *const PSThemeDidChangeNotification = @"PSThemeDidChangeNotification";
 
+UIImage *PSLucideImage(NSString *name, CGFloat size) {
+    UIImage *image = [UIImage imageNamed:name];
+    if (!image) {
+        return nil;
+    }
+    if (size <= 0 || image.size.width == size) {
+        return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    }
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(size, size), NO, 0);
+    [image drawInRect:CGRectMake(0, 0, size, size)];
+    UIImage *scaled = [UIGraphicsGetImageFromCurrentImageContext() imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIGraphicsEndImageContext();
+    return scaled;
+}
+
 static BOOL gLightTheme = NO;
 static BOOL gWatchingRinger = NO;
 

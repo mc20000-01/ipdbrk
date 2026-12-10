@@ -9,7 +9,11 @@
 #import "PSBluetoothLink.h"
 #import "PSEpub.h"
 
-static UIImage *PSTabIcon(NSString *glyph) {
+static UIImage *PSTabIcon(NSString *icon, NSString *glyph) {
+    UIImage *lucide = PSLucideImage(icon, 28);
+    if (lucide) {
+        return lucide;
+    }
     UIGraphicsBeginImageContextWithOptions(CGSizeMake(28, 28), NO, 0);
     NSDictionary *attributes = @{
         NSFontAttributeName: [UIFont systemFontOfSize:22],
@@ -35,11 +39,12 @@ static UIImage *PSTabIcon(NSString *glyph) {
 
 - (UINavigationController *)navigationWithController:(UIViewController *)controller
                                                title:(NSString *)title
+                                                icon:(NSString *)icon
                                                glyph:(NSString *)glyph
                                                  tag:(NSInteger)tag {
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:controller];
     controller.title = title;
-    nav.tabBarItem = [[UITabBarItem alloc] initWithTitle:title image:PSTabIcon(glyph) tag:tag];
+    nav.tabBarItem = [[UITabBarItem alloc] initWithTitle:title image:PSTabIcon(icon, glyph) tag:tag];
     nav.navigationBar.barStyle = UIBarStyleBlack;
     nav.navigationBar.translucent = NO;
     nav.navigationBar.barTintColor = PSColorBackground();
@@ -55,10 +60,10 @@ static UIImage *PSTabIcon(NSString *glyph) {
     self.window.backgroundColor = PSColorBackground();
     UITabBarController *tabs = [[UITabBarController alloc] init];
     tabs.viewControllers = @[
-        [self navigationWithController:[[ReadViewController alloc] init] title:@"Read" glyph:@"\u25A4" tag:0],
-        [self navigationWithController:[[DrawViewController alloc] init] title:@"Draw" glyph:@"\u270E" tag:1],
-        [self navigationWithController:[[MusicViewController alloc] init] title:@"Music" glyph:@"\u266B" tag:2],
-        [self navigationWithController:[[MoreViewController alloc] init] title:@"More" glyph:@"\u2630" tag:3]
+        [self navigationWithController:[[ReadViewController alloc] init] title:@"Read" icon:@"LucideBookOpen" glyph:@"\u25A4" tag:0],
+        [self navigationWithController:[[DrawViewController alloc] init] title:@"Draw" icon:@"LucidePenTool" glyph:@"\u270E" tag:1],
+        [self navigationWithController:[[MusicViewController alloc] init] title:@"Music" icon:@"LucideAudioLines" glyph:@"\u266B" tag:2],
+        [self navigationWithController:[[MoreViewController alloc] init] title:@"More" icon:@"LucideMenu" glyph:@"\u2630" tag:3]
     ];
     tabs.tabBar.barStyle = UIBarStyleBlack;
     tabs.tabBar.translucent = NO;
@@ -80,10 +85,10 @@ static UIImage *PSTabIcon(NSString *glyph) {
     UITabBarController *tabs = [[UITabBarController alloc] init];
     self.tabs = tabs;
     tabs.viewControllers = @[
-        [self navigationWithController:[[ReadViewController alloc] init] title:@"Read" glyph:@"\u25A4" tag:0],
-        [self navigationWithController:[[DrawViewController alloc] init] title:@"Draw" glyph:@"\u270E" tag:1],
-        [self navigationWithController:[[MusicViewController alloc] init] title:@"Music" glyph:@"\u266B" tag:2],
-        [self navigationWithController:[[MoreViewController alloc] init] title:@"More" glyph:@"\u2630" tag:3]
+        [self navigationWithController:[[ReadViewController alloc] init] title:@"Read" icon:@"LucideBookOpen" glyph:@"\u25A4" tag:0],
+        [self navigationWithController:[[DrawViewController alloc] init] title:@"Draw" icon:@"LucidePenTool" glyph:@"\u270E" tag:1],
+        [self navigationWithController:[[MusicViewController alloc] init] title:@"Music" icon:@"LucideAudioLines" glyph:@"\u266B" tag:2],
+        [self navigationWithController:[[MoreViewController alloc] init] title:@"More" icon:@"LucideMenu" glyph:@"\u2630" tag:3]
     ];
     // Touch the Bluetooth link at launch so "Send Draw over Bluetooth"
     // reconnects without visiting a screen first (it observes app activation).

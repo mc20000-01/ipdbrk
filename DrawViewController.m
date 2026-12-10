@@ -248,6 +248,21 @@ static NSString *const PSPenSizeKey = @"PadStationPenSize";
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (UIButton *)toolbarButtonWithIcon:(NSString *)icon title:(NSString *)title action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImage *image = PSLucideImage(icon, 18);
+    if (image) {
+        [button setImage:image forState:UIControlStateNormal];
+        button.titleEdgeInsets = UIEdgeInsetsMake(0, 6, 0, -6);
+    }
+    [button setTitle:title forState:UIControlStateNormal];
+    [button setTitleColor:PSColorTint() forState:UIControlStateNormal];
+    button.tintColor = PSColorTint();
+    button.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
 - (void)buildToolbarWithSize:(CGFloat)size send:(BOOL)send {
     UIStackView *row = [[UIStackView alloc] init];
     row.translatesAutoresizingMaskIntoConstraints = NO;
@@ -256,26 +271,15 @@ static NSString *const PSPenSizeKey = @"PadStationPenSize";
     row.spacing = 12.0;
     [self.view addSubview:row];
 
-    UIButton *clear = [UIButton buttonWithType:UIButtonTypeSystem];
-    [clear setTitle:@"Clear ink" forState:UIControlStateNormal];
-    [clear setTitleColor:PSColorTint() forState:UIControlStateNormal];
-    clear.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    [clear addTarget:self action:@selector(clearTapped) forControlEvents:UIControlEventTouchUpInside];
-    [row addArrangedSubview:clear];
-
-    UIButton *input = [UIButton buttonWithType:UIButtonTypeSystem];
-    [input setTitle:@"Input" forState:UIControlStateNormal];
-    [input setTitleColor:PSColorTint() forState:UIControlStateNormal];
-    input.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    [input addTarget:self action:@selector(openInputPicker) forControlEvents:UIControlEventTouchUpInside];
-    [row addArrangedSubview:input];
-
-    UIButton *setup = [UIButton buttonWithType:UIButtonTypeSystem];
-    [setup setTitle:@"Setup" forState:UIControlStateNormal];
-    [setup setTitleColor:PSColorTint() forState:UIControlStateNormal];
-    setup.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    [setup addTarget:self action:@selector(openSettings) forControlEvents:UIControlEventTouchUpInside];
-    [row addArrangedSubview:setup];
+    [row addArrangedSubview:[self toolbarButtonWithIcon:@"LucideEraser"
+                                                   title:@"Clear ink"
+                                                  action:@selector(clearTapped)]];
+    [row addArrangedSubview:[self toolbarButtonWithIcon:@"LucideMousePointer2"
+                                                   title:@"Input"
+                                                  action:@selector(openInputPicker)]];
+    [row addArrangedSubview:[self toolbarButtonWithIcon:@"LucideSettings2"
+                                                   title:@"Setup"
+                                                  action:@selector(openSettings)]];
 
     UILabel *sizeLabel = [[UILabel alloc] init];
     sizeLabel.text = @"Pen";

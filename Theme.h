@@ -47,6 +47,10 @@ static inline UIColor *PSColorSeparator(void) {
     return [UIColor colorWithWhite:1.0 alpha:0.08];
 }
 
+// Lucide icons ship as template PNGs in Resources/. Returns a tintable image
+// scaled to `size` points, or nil when the asset is missing.
+UIImage *PSLucideImage(NSString *name, CGFloat size);
+
 static inline NSString *MCTimeString(NSTimeInterval time) {
     if (!isfinite(time) || time < 0) {
         time = 0;
